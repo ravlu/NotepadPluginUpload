@@ -1,0 +1,7 @@
+{
+  "api_endpoint": "http://localhost:810/api/v2/SDA/ImportData",
+  "auth_token": "Bearer YOUR_TOKEN_HERE",
+  "tenant_id": "1",
+  "org_id": "5377fd8c-2461-40fa-bda2-f733d6936019",
+  "file_name_override": ""
+}

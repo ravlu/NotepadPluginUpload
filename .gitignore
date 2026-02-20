@@ -1,0 +1,45 @@
+# ---------- Node ----------
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+dist/
+build/
+.env
+
+# ---------- Python ----------
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+venv/
+env/
+.venv/
+pip-log.txt
+pip-delete-this-directory.txt
+*.egg-info/
+dist/
+build/
+
+# ---------- OS ----------
+.DS_Store
+Thumbs.db
+
+# ---------- IDE ----------
+.vscode/
+.idea/
+
+# ---------- Logs ----------
+*.log
+
+# ---------- Secrets ----------
+.env
+.env.*
+
+# ---------- Coverage ----------
+coverage/
+htmlcov/
+
+# ---------- Misc ----------
+*.sqlite3
+*.db
