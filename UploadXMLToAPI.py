@@ -20,7 +20,8 @@ except ImportError:
 # Configuration file path (in the same folder as this script)
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_FILE = os.path.join(SCRIPT_DIR, "config.json")
-TOKEN_FILE = os.path.join(SCRIPT_DIR, "token.txt")
+#TOKEN_FILE = os.path.join(SCRIPT_DIR, "token.txt")
+TOKEN_FILE = "D:\\token.txt"
 
 # Required fields in config.json (auth_token is now read from token.txt)
 REQUIRED_FIELDS = ["api_endpoint", "tenant_id", "org_id"]
