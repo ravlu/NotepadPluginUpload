@@ -7,15 +7,21 @@ Reads configuration from config.json in the script folder
 import os
 import json
 import math
+import hashlib
+import base64
+import webbrowser
+import ctypes
+import subprocess
 try:
     # Python 3
     from urllib.request import Request, urlopen
     from urllib.error import URLError, HTTPError
-    from urllib.parse import urlencode, quote
+    from urllib.parse import urlencode, quote, urlparse, parse_qs
 except ImportError:
     # Python 2 fallback
     from urllib2 import Request, urlopen, URLError, HTTPError
     from urllib import urlencode, quote
+    from urlparse import urlparse, parse_qs
 
 # Configuration file path (in the same folder as this script)
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -25,6 +31,14 @@ TOKEN_FILE = "D:\\token.txt"
 
 # Required fields in config.json (auth_token is now read from token.txt)
 REQUIRED_FIELDS = ["api_endpoint", "tenant_id", "org_id"]
+
+# OAuth 2.0 Configuration (Authorization Code + PKCE)
+OAUTH_AUTH_URL = "https://sandbox.intergraphsmartcloud.com/oauth2/aus49bm98pVnWAl0P0x7/v1/authorize"
+OAUTH_TOKEN_URL = "https://sandbox.intergraphsmartcloud.com/oauth2/aus49bm98pVnWAl0P0x7/v1/token"
+OAUTH_CLIENT_ID = "0oa49bn6b9JJzIFu40x7"
+OAUTH_SCOPE = "ingr.api"
+OAUTH_AUDIENCE = "5377fd8c-2461-40fa-bda2-f733d693601"
+OAUTH_REDIRECT_URI = "https://preview.powerbi.com/views/oauthredirect.html"
 
 def log(message):
     """Print debug message to console"""
@@ -170,6 +184,270 @@ def calculate_size_kb(content):
         )
         return 0
 
+def generate_pkce_pair():
+    """Generate PKCE code_verifier and code_challenge for OAuth"""
+    code_verifier_bytes = os.urandom(32)
+    code_verifier = base64.urlsafe_b64encode(code_verifier_bytes).rstrip(b'=').decode('ascii')
+    challenge_digest = hashlib.sha256(code_verifier.encode('ascii')).digest()
+    code_challenge = base64.urlsafe_b64encode(challenge_digest).rstrip(b'=').decode('ascii')
+    return code_verifier, code_challenge
+
+def get_clipboard_text():
+    """Read text from Windows clipboard using ctypes"""
+    CF_UNICODETEXT = 13
+    user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
+
+    # Set proper argument and return types for 64-bit compatibility
+    user32.OpenClipboard.argtypes = [ctypes.c_void_p]
+    user32.OpenClipboard.restype = ctypes.c_bool
+    user32.GetClipboardData.argtypes = [ctypes.c_uint]
+    user32.GetClipboardData.restype = ctypes.c_void_p
+    user32.CloseClipboard.argtypes = []
+    user32.CloseClipboard.restype = ctypes.c_bool
+    kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalLock.restype = ctypes.c_void_p
+    kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalUnlock.restype = ctypes.c_bool
+
+    if not user32.OpenClipboard(None):
+        return None
+    try:
+        handle = user32.GetClipboardData(CF_UNICODETEXT)
+        if not handle:
+            return None
+        locked = kernel32.GlobalLock(handle)
+        if not locked:
+            return None
+        try:
+            return ctypes.wstring_at(locked)
+        finally:
+            kernel32.GlobalUnlock(locked)
+    finally:
+        user32.CloseClipboard()
+
+def exchange_code_for_token(auth_code, code_verifier):
+    """Exchange authorization code for access token via token endpoint"""
+    token_data = urlencode({
+        'grant_type': 'authorization_code',
+        'client_id': OAUTH_CLIENT_ID,
+        'code': auth_code,
+        'redirect_uri': OAUTH_REDIRECT_URI,
+        'code_verifier': code_verifier,
+        'audience': OAUTH_AUDIENCE
+    }).encode('utf-8')
+
+    headers = {
+        'Content-Type': 'application/x-www-form-urlencoded'
+    }
+
+    request = Request(OAUTH_TOKEN_URL, data=token_data, headers=headers)
+
+    try:
+        response = urlopen(request)
+        response_json = json.loads(response.read().decode('utf-8'))
+        access_token = response_json.get('access_token')
+
+        if access_token:
+            log("Token obtained successfully (length: {0})".format(len(access_token)))
+            return access_token
+        else:
+            log("No access_token in response: {0}".format(json.dumps(response_json)))
+            return None
+    except HTTPError as e:
+        error_body = e.read().decode('utf-8') if hasattr(e, 'read') else 'No error body'
+        log("Token exchange failed: HTTP {0} - {1}".format(e.code, error_body))
+        return None
+    except Exception as e:
+        log("Token exchange error: {0}".format(str(e)))
+        return None
+
+def open_login_popup(auth_url):
+    """Open a login popup window using PowerShell WebBrowser control.
+    Automatically captures the redirect URL when login completes.
+    Returns the redirect URL with auth code, or None if failed/cancelled."""
+    temp_dir = os.environ.get('TEMP', os.path.join(os.path.expanduser('~'), 'AppData', 'Local', 'Temp'))
+    ps_script_path = os.path.join(temp_dir, 'npp_oauth_login.ps1')
+    output_file = os.path.join(temp_dir, 'npp_oauth_result.txt')
+
+    ps_script = """
+param([string]$AuthUrl, [string]$OutputFile)
+
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+
+# Set IE11 rendering mode for this process
+$exeName = [System.IO.Path]::GetFileName([System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName)
+$regPath = "HKCU:\\Software\\Microsoft\\Internet Explorer\\Main\\FeatureControl\\FEATURE_BROWSER_EMULATION"
+if (-not (Test-Path $regPath)) { New-Item -Path $regPath -Force | Out-Null }
+Set-ItemProperty -Path $regPath -Name $exeName -Value 11001 -Type DWord
+
+Add-Type -AssemblyName System.Windows.Forms
+[System.Windows.Forms.Application]::EnableVisualStyles()
+
+$script:resultUrl = ""
+
+$form = New-Object System.Windows.Forms.Form
+$form.Text = "HexagonPPM - Sandbox - Sign In"
+$form.Width = 900
+$form.Height = 750
+$form.StartPosition = "CenterScreen"
+
+$web = New-Object System.Windows.Forms.WebBrowser
+$web.Dock = [System.Windows.Forms.DockStyle]::Fill
+$web.ScriptErrorsSuppressed = $true
+
+$web.add_Navigated({
+    $url = $web.Url.ToString()
+    if ($url.StartsWith("https://preview.powerbi.com/views/oauthredirect.html")) {
+        $script:resultUrl = $url
+        $form.Close()
+    }
+})
+
+$form.Controls.Add($web)
+$web.Navigate($AuthUrl)
+[void]$form.ShowDialog()
+
+if ($script:resultUrl -ne "") {
+    [System.IO.File]::WriteAllText($OutputFile, $script:resultUrl)
+}
+"""
+
+    try:
+        with open(ps_script_path, 'w') as f:
+            f.write(ps_script)
+
+        # Remove old output file if exists
+        if os.path.exists(output_file):
+            os.remove(output_file)
+
+        log("Launching login popup...")
+        proc = subprocess.Popen(
+            ['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass',
+             '-File', ps_script_path, auth_url, output_file],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE
+        )
+        proc.wait()
+        log("Login popup closed (exit code: {0})".format(proc.returncode))
+
+        # Read captured redirect URL
+        if os.path.exists(output_file):
+            with open(output_file, 'r') as f:
+                redirect_url = f.read().strip()
+            os.remove(output_file)
+            if redirect_url:
+                log("Popup captured redirect URL: {0}".format(redirect_url[:100]))
+                return redirect_url
+
+        log("No redirect URL captured from popup")
+        return None
+
+    except Exception as e:
+        log("Login popup error: {0}".format(str(e)))
+        return None
+    finally:
+        try:
+            os.remove(ps_script_path)
+        except:
+            pass
+
+def perform_oauth_login():
+    """Perform OAuth Authorization Code + PKCE login flow.
+    Uses an embedded browser popup to handle login automatically.
+    Falls back to external browser + clipboard if popup fails."""
+
+    # Generate PKCE pair
+    code_verifier, code_challenge = generate_pkce_pair()
+    log("PKCE pair generated")
+
+    # Build authorization URL
+    auth_params = urlencode({
+        'client_id': OAUTH_CLIENT_ID,
+        'response_type': 'code',
+        'scope': OAUTH_SCOPE,
+        'redirect_uri': OAUTH_REDIRECT_URI,
+        'state': '5377fd8c-2461-40fa-bda2-f733d6936019',
+        'code_challenge': code_challenge,
+        'code_challenge_method': 'S256',
+        'audience': OAUTH_AUDIENCE
+    })
+    auth_url = "{0}?{1}".format(OAUTH_AUTH_URL, auth_params)
+    log("Auth URL: {0}".format(auth_url))
+
+    # Try embedded browser popup first
+    redirect_url = open_login_popup(auth_url)
+
+    # Fallback to external browser + clipboard if popup failed
+    if not redirect_url:
+        log("Popup failed, falling back to browser + clipboard")
+        webbrowser.open(auth_url)
+        notepad.messageBox(
+            "A browser window has been opened for login.\n\n"
+            "After completing the login:\n"
+            "1. Copy the full URL from your browser address bar\n"
+            "2. Then click OK\n\n"
+            "The authorization code will be read from your clipboard.",
+            "Complete Login"
+        )
+        redirect_url = get_clipboard_text()
+        if redirect_url:
+            redirect_url = redirect_url.strip()
+
+    if not redirect_url:
+        notepad.messageBox(
+            "Login was cancelled or no URL was captured.",
+            "Login Cancelled"
+        )
+        return None
+
+    # Parse code from redirect URL (check both query params and fragment)
+    parsed = urlparse(redirect_url)
+    params = parse_qs(parsed.query)
+    auth_code = params.get('code', [None])[0]
+
+    if not auth_code and parsed.fragment:
+        fragment_params = parse_qs(parsed.fragment)
+        auth_code = fragment_params.get('code', [None])[0]
+
+    if not auth_code:
+        notepad.messageBox(
+            "Could not find authorization code.\n\n"
+            "URL: {0}".format(redirect_url[:300]),
+            "Authorization Failed"
+        )
+        return None
+
+    log("Authorization code extracted, exchanging for token...")
+    token = exchange_code_for_token(auth_code, code_verifier)
+
+    if token:
+        try:
+            with open(TOKEN_FILE, 'w') as f:
+                f.write(token)
+            log("Token saved to {0}".format(TOKEN_FILE))
+            notepad.messageBox(
+                "Login successful!\n\n"
+                "Token has been saved to:\n{0}\n\n"
+                "The upload will now be retried.".format(TOKEN_FILE),
+                "Login Success"
+            )
+            return token
+        except Exception as e:
+            log("Error saving token: {0}".format(str(e)))
+            notepad.messageBox(
+                "Token obtained but could not be saved:\n{0}".format(str(e)),
+                "Token Save Error"
+            )
+            return None
+    else:
+        notepad.messageBox(
+            "Failed to exchange authorization code for access token.\n\n"
+            "Check the Notepad++ console for details.",
+            "Token Exchange Failed"
+        )
+        return None
+
 def upload_xml(config, file_name, xml_content, size_kb):
     """Upload XML content to API endpoint"""
     try:
@@ -310,13 +588,8 @@ def upload_xml(config, file_name, xml_content, size_kb):
         # Show debug info for auth errors
         debug_info = ""
         if e.code == 401 or e.code == 403:
-            debug_info = (
-                "\n\n--- Debug Info ---\n"
-                "URL: {0}\n"
-                "Tenant ID: {1}\n"
-                "Org ID: {2}\n"
-                "Auth Token (first 30 chars): {3}..."
-            ).format(url, tenant_id, org_id, auth_token[:30] if len(auth_token) > 30 else auth_token)
+            log("Authorization error detected (HTTP {0}), will trigger OAuth login".format(e.code))
+            return "AUTH_ERROR"
         notepad.messageBox(
             "HTTP Error {0}:\n{1}\n\n"
             "Response:\n{2}{3}".format(e.code, e.reason, error_body[:400], debug_info),
@@ -356,16 +629,26 @@ def main():
     # Load token from token.txt
     auth_token = load_token()
     if not auth_token:
-        return
-    
+        # No token file - try OAuth login directly
+        log("No token available, initiating OAuth login...")
+        notepad.messageBox(
+            "No authentication token found.\n\n"
+            "Click OK to open the browser for login.",
+            "Authorization Required"
+        )
+        new_token = perform_oauth_login()
+        if not new_token:
+            return
+        auth_token = "Bearer " + new_token if not new_token.lower().startswith("bearer ") else new_token
+
     # Add token to config for upload function
     config["auth_token"] = auth_token
-    
+
     # Get current file content
     xml_content = get_current_file_content()
     if not xml_content:
         return
-    
+
     # Check if content is empty
     if not xml_content.strip():
         log("ERROR: File is empty")
@@ -375,16 +658,31 @@ def main():
             "Empty File"
         )
         return
-    
+
     # Get current file name
     file_name = get_current_file_name()
-    
+
     # Calculate file size
     size_kb = calculate_size_kb(xml_content)
-    
+
     # Upload directly without confirmation
     log("Starting upload...")
-    upload_xml(config, file_name, xml_content, size_kb)
+    result = upload_xml(config, file_name, xml_content, size_kb)
+
+    # If authorization failed, trigger OAuth login and retry
+    if result == "AUTH_ERROR":
+        log("Authorization failed, initiating OAuth login...")
+        notepad.messageBox(
+            "Authorization failed (token expired or invalid).\n\n"
+            "Click OK to open the browser for login.",
+            "Authorization Required"
+        )
+        new_token = perform_oauth_login()
+        if new_token:
+            auth_token = "Bearer " + new_token if not new_token.lower().startswith("bearer ") else new_token
+            config["auth_token"] = auth_token
+            log("Retrying upload with new token...")
+            upload_xml(config, file_name, xml_content, size_kb)
 
 # Run main function
 if __name__ == "__main__":

@@ -25,7 +25,7 @@ Upload XML files from Notepad++ directly to your REST API endpoint with authenti
 
 2. Default PythonScript scripts location:
    ```
-   C:\Users\<YourUsername>\AppData\Roaming\Notepad++\plugins\config\PythonScript\scripts
+   C:\Users\rkambham\AppData\Roaming\Notepad++\plugins\config\PythonScript\scripts
    ```
 
 3. Alternatively, you can place them in any directory and add them via:
