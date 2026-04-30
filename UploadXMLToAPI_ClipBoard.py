@@ -8,6 +8,7 @@ Authentication token is read from the clipboard (copy it before running)
 import os
 import json
 import math
+from datetime import datetime
 try:
     # Python 3
     from urllib.request import Request, urlopen
@@ -22,6 +23,7 @@ import subprocess
 # Configuration file path (in the same folder as this script)
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_FILE = os.path.join(SCRIPT_DIR, "config.json")
+ERROR_LOG_FILE = os.path.join(SCRIPT_DIR, "UploadXML_error_log.txt")
 
 # Required fields in config.json (auth_token is read from clipboard)
 REQUIRED_FIELDS = ["api_endpoint", "tenant_id", "org_id"]
@@ -30,13 +32,37 @@ def log(message):
     """Print debug message to console"""
     print("[UploadXML] {0}".format(message))
 
+def report_error(title, details):
+    """Write errors to a text log file and open it in Notepad++."""
+    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    log_entry = (
+        "=" * 80 + "\n"
+        "Time: {0}\n"
+        "Title: {1}\n\n"
+        "{2}\n"
+    ).format(timestamp, title, details)
+
+    try:
+        with open(ERROR_LOG_FILE, 'a') as log_file:
+            log_file.write(log_entry)
+        log("Error written to log file: {0}".format(ERROR_LOG_FILE))
+    except Exception as e:
+        log("ERROR writing log file: {0}".format(str(e)))
+        return
+
+    try:
+        subprocess.Popen(["notepad++", ERROR_LOG_FILE])
+    except Exception as e:
+        log("Could not open Notepad++: {0}".format(str(e)))
+
 def load_config():
     """Load configuration from config.json in script folder"""
     log("Loading config from: {0}".format(CONFIG_FILE))
     
     if not os.path.exists(CONFIG_FILE):
         log("ERROR: Config file not found!")
-        notepad.messageBox(
+        report_error(
+            "Configuration Missing",
             "config.json not found in script folder!\n\n"
             "Please create a config.json file at:\n{0}\n\n"
             "Required fields:\n"
@@ -44,7 +70,6 @@ def load_config():
             "- auth_token\n"
             "- tenant_id\n"
             "- org_id".format(CONFIG_FILE),
-            "Configuration Missing"
         )
         return None
     
@@ -55,9 +80,9 @@ def load_config():
             return config
     except Exception as e:
         log("ERROR loading config: {0}".format(str(e)))
-        notepad.messageBox(
-            "Error loading configuration:\n{0}".format(str(e)),
+        report_error(
             "Configuration Error"
+            ,"Error loading configuration:\n{0}".format(str(e))
         )
         return None
 
@@ -168,12 +193,12 @@ def load_token():
     
     if not clip_text or not clip_text.strip():
         log("ERROR: Could not read token from clipboard!")
-        notepad.messageBox(
+        report_error(
+            "Clipboard Empty",
             "Could not read token from clipboard!\n\n"
             "Please copy your authentication token to the clipboard\n"
             "and try again.\n\n"
             "You can include or omit the 'Bearer ' prefix.",
-            "Clipboard Empty"
         )
         return None
     
@@ -182,10 +207,10 @@ def load_token():
     
     if not token:
         log("ERROR: Clipboard contained only whitespace or quotes!")
-        notepad.messageBox(
+        report_error(
+            "Invalid Token",
             "Clipboard appears to be empty or contain only whitespace.\n\n"
             "Please copy your authentication token and try again.",
-            "Invalid Token"
         )
         return None
     
@@ -207,10 +232,10 @@ def validate_config(config):
     
     if missing_fields:
         log("ERROR: Missing required fields: {0}".format(", ".join(missing_fields)))
-        notepad.messageBox(
+        report_error(
+            "Configuration Incomplete",
             "Missing required fields in config.json:\n\n{0}\n\n"
             "Please add these fields to your config.json file.".format("\n".join(missing_fields)),
-            "Configuration Incomplete"
         )
         return False
     
@@ -224,9 +249,9 @@ def get_current_file_content():
         return content
     except Exception as e:
         log("ERROR reading file content: {0}".format(str(e)))
-        notepad.messageBox(
-            "Error reading file content:\n{0}".format(str(e)),
+        report_error(
             "File Read Error"
+            ,"Error reading file content:\n{0}".format(str(e))
         )
         return None
 
@@ -239,9 +264,9 @@ def get_current_file_name():
         return file_name
     except Exception as e:
         log("ERROR getting file name: {0}".format(str(e)))
-        notepad.messageBox(
-            "Error getting file name:\n{0}".format(str(e)),
+        report_error(
             "File Name Error"
+            ,"Error getting file name:\n{0}".format(str(e))
         )
         return "unknown.xml"
 
@@ -254,9 +279,9 @@ def calculate_size_kb(content):
         return size_kb
     except Exception as e:
         log("ERROR calculating file size: {0}".format(str(e)))
-        notepad.messageBox(
-            "Error calculating file size:\n{0}".format(str(e)),
+        report_error(
             "Size Calculation Error"
+            ,"Error calculating file size:\n{0}".format(str(e))
         )
         return 0
 
@@ -363,13 +388,13 @@ def upload_xml(config, file_name, xml_content, size_kb):
             if len(error_messages) > 5:
                 errors_text += "\n... and {0} more errors".format(len(error_messages) - 5)
             
-            notepad.messageBox(
+            report_error(
+                "Upload Failed",
                 "Upload Failed!\n\n"
                 "File: {0}\n"
                 "Size: {1} KB\n"
                 "Response Code: {2}\n\n"
                 "Errors:\n{3}".format(upload_file_name, size_kb, response_code, errors_text),
-                "Upload Failed"
             )
             return False
         else:
@@ -407,26 +432,26 @@ def upload_xml(config, file_name, xml_content, size_kb):
                 "Org ID: {2}\n"
                 "Auth Token (first 30 chars): {3}..."
             ).format(url, tenant_id, org_id, auth_token[:30] if len(auth_token) > 30 else auth_token)
-        notepad.messageBox(
+        report_error(
+            "Upload Failed",
             "HTTP Error {0}:\n{1}\n\n"
             "Response:\n{2}{3}".format(e.code, e.reason, error_body[:400], debug_info),
-            "Upload Failed"
         )
         return False
         
     except URLError as e:
         log("URL Error: {0}".format(str(e.reason)))
-        notepad.messageBox(
-            "URL Error:\n{0}".format(str(e.reason)),
+        report_error(
             "Upload Failed"
+            ,"URL Error:\n{0}".format(str(e.reason))
         )
         return False
         
     except Exception as e:
         log("Unexpected error: {0}".format(str(e)))
-        notepad.messageBox(
-            "Unexpected error during upload:\n{0}".format(str(e)),
+        report_error(
             "Upload Failed"
+            ,"Unexpected error during upload:\n{0}".format(str(e))
         )
         return False
 
@@ -459,10 +484,10 @@ def main():
     # Check if content is empty
     if not xml_content.strip():
         log("ERROR: File is empty")
-        notepad.messageBox(
+        report_error(
+            "Empty File",
             "The current file is empty!\n\n"
-            "Please open an XML file with content before uploading.",
-            "Empty File"
+            "Please open an XML file with content before uploading."
         )
         return
     

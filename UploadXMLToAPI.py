@@ -12,6 +12,8 @@ import base64
 import webbrowser
 import ctypes
 import subprocess
+from datetime import datetime
+import traceback
 try:
     # Python 3
     from urllib.request import Request, urlopen
@@ -26,6 +28,7 @@ except ImportError:
 # Configuration file path (in the same folder as this script)
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_FILE = os.path.join(SCRIPT_DIR, "config.json")
+ERROR_LOG_FILE = os.path.join(SCRIPT_DIR, "UploadXML_error_log.txt")
 #TOKEN_FILE = os.path.join(SCRIPT_DIR, "token.txt")
 TOKEN_FILE = "D:\\token.txt"
 
@@ -44,13 +47,45 @@ def log(message):
     """Print debug message to console"""
     print("[UploadXML] {0}".format(message))
 
+def report_error(title, details):
+    """Write errors to a text log file and open it in Notepad++."""
+    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    log_entry = (
+        "=" * 80 + "\n"
+        "Time: {0}\n"
+        "Title: {1}\n\n"
+        "{2}\n"
+    ).format(timestamp, title, details)
+
+    try:
+        with open(ERROR_LOG_FILE, 'w') as log_file:
+            log_file.write(log_entry)
+        log("Error written to log file: {0}".format(ERROR_LOG_FILE))
+    except Exception as e:
+        log("ERROR writing log file: {0}".format(str(e)))
+        return
+
+    try:
+        subprocess.Popen(["notepad++", ERROR_LOG_FILE])
+    except Exception as e:
+        log("Could not open Notepad++: {0}".format(str(e)))
+
+def pretty_json_or_text(text):
+    """Return pretty JSON string when possible; otherwise return original text."""
+    try:
+        parsed = json.loads(text)
+        return json.dumps(parsed, indent=2)
+    except Exception:
+        return text
+
 def load_config():
     """Load configuration from config.json in script folder"""
     log("Loading config from: {0}".format(CONFIG_FILE))
     
     if not os.path.exists(CONFIG_FILE):
         log("ERROR: Config file not found!")
-        notepad.messageBox(
+        report_error(
+            "Configuration Missing",
             "config.json not found in script folder!\n\n"
             "Please create a config.json file at:\n{0}\n\n"
             "Required fields:\n"
@@ -58,7 +93,6 @@ def load_config():
             "- auth_token\n"
             "- tenant_id\n"
             "- org_id".format(CONFIG_FILE),
-            "Configuration Missing"
         )
         return None
     
@@ -69,9 +103,9 @@ def load_config():
             return config
     except Exception as e:
         log("ERROR loading config: {0}".format(str(e)))
-        notepad.messageBox(
-            "Error loading configuration:\n{0}".format(str(e)),
+        report_error(
             "Configuration Error"
+            ,"Error loading configuration:\n{0}".format(str(e))
         )
         return None
 
@@ -81,12 +115,12 @@ def load_token():
     
     if not os.path.exists(TOKEN_FILE):
         log("ERROR: Token file not found!")
-        notepad.messageBox(
+        report_error(
+            "Token File Missing",
             "token.txt not found in script folder!\n\n"
             "Please create a token.txt file at:\n{0}\n\n"
             "The file should contain your authentication token.\n"
             "You can include or omit the 'Bearer ' prefix.".format(TOKEN_FILE),
-            "Token File Missing"
         )
         return None
     
@@ -99,10 +133,10 @@ def load_token():
         
         if not token:
             log("ERROR: Token file is empty!")
-            notepad.messageBox(
+            report_error(
+                "Token File Empty",
                 "token.txt is empty!\n\n"
                 "Please add your authentication token to the file.",
-                "Token File Empty"
             )
             return None
         
@@ -116,9 +150,9 @@ def load_token():
         
     except Exception as e:
         log("ERROR loading token: {0}".format(str(e)))
-        notepad.messageBox(
-            "Error loading token:\n{0}".format(str(e)),
+        report_error(
             "Token Load Error"
+            ,"Error loading token:\n{0}".format(str(e))
         )
         return None
 
@@ -131,10 +165,10 @@ def validate_config(config):
     
     if missing_fields:
         log("ERROR: Missing required fields: {0}".format(", ".join(missing_fields)))
-        notepad.messageBox(
+        report_error(
+            "Configuration Incomplete",
             "Missing required fields in config.json:\n\n{0}\n\n"
             "Please add these fields to your config.json file.".format("\n".join(missing_fields)),
-            "Configuration Incomplete"
         )
         return False
     
@@ -148,9 +182,9 @@ def get_current_file_content():
         return content
     except Exception as e:
         log("ERROR reading file content: {0}".format(str(e)))
-        notepad.messageBox(
-            "Error reading file content:\n{0}".format(str(e)),
+        report_error(
             "File Read Error"
+            ,"Error reading file content:\n{0}".format(str(e))
         )
         return None
 
@@ -163,9 +197,9 @@ def get_current_file_name():
         return file_name
     except Exception as e:
         log("ERROR getting file name: {0}".format(str(e)))
-        notepad.messageBox(
-            "Error getting file name:\n{0}".format(str(e)),
+        report_error(
             "File Name Error"
+            ,"Error getting file name:\n{0}".format(str(e))
         )
         return "unknown.xml"
 
@@ -178,9 +212,9 @@ def calculate_size_kb(content):
         return size_kb
     except Exception as e:
         log("ERROR calculating file size: {0}".format(str(e)))
-        notepad.messageBox(
-            "Error calculating file size:\n{0}".format(str(e)),
+        report_error(
             "Size Calculation Error"
+            ,"Error calculating file size:\n{0}".format(str(e))
         )
         return 0
 
@@ -395,10 +429,7 @@ def perform_oauth_login():
             redirect_url = redirect_url.strip()
 
     if not redirect_url:
-        notepad.messageBox(
-            "Login was cancelled or no URL was captured.",
-            "Login Cancelled"
-        )
+        report_error("Login Cancelled", "Login was cancelled or no URL was captured.")
         return None
 
     # Parse code from redirect URL (check both query params and fragment)
@@ -411,10 +442,10 @@ def perform_oauth_login():
         auth_code = fragment_params.get('code', [None])[0]
 
     if not auth_code:
-        notepad.messageBox(
+        report_error(
+            "Authorization Failed",
             "Could not find authorization code.\n\n"
             "URL: {0}".format(redirect_url[:300]),
-            "Authorization Failed"
         )
         return None
 
@@ -435,16 +466,16 @@ def perform_oauth_login():
             return token
         except Exception as e:
             log("Error saving token: {0}".format(str(e)))
-            notepad.messageBox(
-                "Token obtained but could not be saved:\n{0}".format(str(e)),
+            report_error(
                 "Token Save Error"
+                ,"Token obtained but could not be saved:\n{0}".format(str(e))
             )
             return None
     else:
-        notepad.messageBox(
+        report_error(
+            "Token Exchange Failed",
             "Failed to exchange authorization code for access token.\n\n"
-            "Check the Notepad++ console for details.",
-            "Token Exchange Failed"
+            "Check the Notepad++ console for details."
         )
         return None
 
@@ -540,24 +571,31 @@ def upload_xml(config, file_name, xml_content, size_kb):
                         # Build error message for dialog
                         error_msg = "- {0}".format(error_title)
                         if error_detail:
-                            error_msg += "\n  {0}".format(error_detail[:200])
+                            error_msg += "\n  {0}".format(error_detail)
+                        if error_uid:
+                            error_msg += "\n  UID: {0}".format(error_uid)
                         error_messages.append(error_msg)
         except Exception as parse_error:
             log("Warning: Could not parse response JSON: {0}".format(str(parse_error)))
         
         if has_errors:
-            # Show failure message with errors
-            errors_text = "\n".join(error_messages[:5])  # Limit to first 5 errors
-            if len(error_messages) > 5:
-                errors_text += "\n... and {0} more errors".format(len(error_messages) - 5)
+            # Keep full API error details for troubleshooting.
+            errors_text = "\n\n".join(error_messages)
             
-            notepad.messageBox(
+            report_error(
+                "Upload Failed",
                 "Upload Failed!\n\n"
                 "File: {0}\n"
                 "Size: {1} KB\n"
                 "Response Code: {2}\n\n"
-                "Errors:\n{3}".format(upload_file_name, size_kb, response_code, errors_text),
-                "Upload Failed"
+                "Errors:\n{3}\n\n"
+                "Full API Response:\n{4}".format(
+                    upload_file_name,
+                    size_kb,
+                    response_code,
+                    errors_text,
+                    pretty_json_or_text(response_data)
+                ),
             )
             return False
         else:
@@ -578,7 +616,7 @@ def upload_xml(config, file_name, xml_content, size_kb):
         log("=== HTTP ERROR DEBUG INFO ===")
         log("HTTP Error Code: {0}".format(e.code))
         log("HTTP Error Reason: {0}".format(e.reason))
-        log("Error Body: {0}".format(error_body[:500]))
+        log("Error Body: {0}".format(error_body))
         log("URL: {0}".format(url))
         log("Tenant ID: {0}".format(tenant_id))
         log("Org ID: {0}".format(org_id))
@@ -590,26 +628,31 @@ def upload_xml(config, file_name, xml_content, size_kb):
         if e.code == 401 or e.code == 403:
             log("Authorization error detected (HTTP {0}), will trigger OAuth login".format(e.code))
             return "AUTH_ERROR"
-        notepad.messageBox(
+        report_error(
+            "Upload Failed",
             "HTTP Error {0}:\n{1}\n\n"
-            "Response:\n{2}{3}".format(e.code, e.reason, error_body[:400], debug_info),
-            "Upload Failed"
+            "Response:\n{2}{3}".format(
+                e.code,
+                e.reason,
+                pretty_json_or_text(error_body),
+                debug_info
+            ),
         )
         return False
         
     except URLError as e:
         log("URL Error: {0}".format(str(e.reason)))
-        notepad.messageBox(
-            "URL Error:\n{0}".format(str(e.reason)),
+        report_error(
             "Upload Failed"
+            ,"URL Error:\n{0}".format(str(e.reason))
         )
         return False
         
     except Exception as e:
         log("Unexpected error: {0}".format(str(e)))
-        notepad.messageBox(
-            "Unexpected error during upload:\n{0}".format(str(e)),
+        report_error(
             "Upload Failed"
+            ,"Unexpected error during upload:\n{0}\n\nTraceback:\n{1}".format(str(e), traceback.format_exc())
         )
         return False
 
@@ -652,10 +695,10 @@ def main():
     # Check if content is empty
     if not xml_content.strip():
         log("ERROR: File is empty")
-        notepad.messageBox(
+        report_error(
+            "Empty File",
             "The current file is empty!\n\n"
-            "Please open an XML file with content before uploading.",
-            "Empty File"
+            "Please open an XML file with content before uploading."
         )
         return
 
